@@ -3,12 +3,27 @@
 <title>QuantLab · 策略研究演示</title><style>
 :root{color-scheme:light;--ink:#152b36;--accent:#176d63;--line:#c8d8d7;background:#f4f8f6;color:var(--ink);font:17px/1.65 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0}main{margin:0 auto;max-width:50rem;padding:clamp(2rem,8vw,5rem) 1.25rem}h1{font-size:clamp(2.2rem,6vw,4rem);line-height:1.08;margin:0 0 1rem}h2{line-height:1.2;margin-top:0}section,article{padding:1.4rem;border:1px solid var(--line);border-radius:.65rem;background:white;margin:1.15rem 0}button,select,textarea{font:inherit}button,select{padding:.4rem .7rem;border:1px solid var(--accent);border-radius:.28rem;background:white;color:var(--ink)}button{cursor:pointer}button:hover{background:#e4f1eb}a{color:var(--accent)}textarea{width:100%;min-height:6rem;padding:.55rem;border:1px solid var(--line);border-radius:.3rem}canvas{width:100%;height:auto}footer{margin-top:2rem}label{display:block;margin:.5rem 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:.35rem}dd{margin:0;font-weight:650}[hidden]{display:none!important}
 </style></head><body><main><h1>QuantLab · 策略研究演示</h1><p>用确定性合成行情比较均线规则与买入持有。信号在当日收盘生成，下一交易日生效。</p>
-<section><label for="window">均线窗口</label><select id="window"><option>10</option><option selected>20</option><option>40</option></select><p>模拟换仓按单边 0.1% 扣费。图中绿色为均线策略，灰色为买入持有。</p><canvas id="chart" width="780" height="280" aria-label="策略和买入持有净值走势"></canvas><dl><dt>策略区间回报</dt><dd id="strategy"></dd><dt>买入持有回报</dt><dd id="baseline"></dd><dt>模拟调仓次数</dt><dd id="orders"></dd></dl></section><footer><a href="https://github.com/fengxiaolong886/QuantLab-Demo">项目源码与使用说明</a></footer></main><script>
-const prices = Array.from({length:180},(_, i) => 100 + i*.17 + 9*Math.sin(i/9) + 3*Math.sin(i/2.7));
+<section><h2>1. 筛选研究标的</h2><label for="market">合成行情</label><select id="market"><option value="trend">标的 A · 趋势</option><option value="range">标的 B · 震荡</option><option value="stress">标的 C · 回撤</option></select><p id="evidence"></p></section>
+<section><h2>2. 回测与策略对照</h2><label for="window">均线窗口</label><select id="window"><option>10</option><option selected>20</option><option>40</option></select><p>模拟换仓按单边 0.1% 扣费。图中绿色为均线策略，灰色为买入持有。</p><canvas id="chart" width="780" height="280" aria-label="策略和买入持有净值走势"></canvas><dl><dt>策略区间回报</dt><dd id="strategy"></dd><dt>买入持有回报</dt><dd id="baseline"></dd><dt>模拟调仓次数</dt><dd id="orders"></dd><dt>策略最大回撤</dt><dd id="drawdown"></dd></dl></section>
+<section><h2>3. 生成模拟行动单</h2><label for="capital">示例账户资金</label><select id="capital"><option value="10000">10,000</option><option value="50000">50,000</option><option value="100000">100,000</option></select><button id="draft">生成草稿</button> <button id="confirm" disabled>确认写入模拟台账</button><p id="plan" aria-live="polite"></p><h3>本次会话的模拟台账</h3><ol id="journal"></ol><button id="export" disabled>导出台账 JSON</button></section><footer><a href="https://github.com/fengxiaolong886/QuantLab-Demo">项目源码与使用说明</a></footer></main><script>
+const examples = {
+  trend: i => 100 + i*.17 + 9*Math.sin(i/9) + 3*Math.sin(i/2.7),
+  range: i => 100 + 9*Math.sin(i/5) + 5*Math.cos(i/13),
+  stress: i => 120 + 5*Math.sin(i/7) - Math.max(0,i-85)*.38,
+};
+const field=id=>document.getElementById(id);
+const journal=[];
+let report, draft;
+function invalidateDraft(){
+  draft=undefined;field('confirm').disabled=true;field('plan').textContent='';
+}
 const canvas = document.querySelector('#chart');
 const ctx = canvas.getContext('2d');
 const percent = value => new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:2}).format(value);
 function update(){
+  invalidateDraft();
+  const market=field('market').value;
+  const prices=Array.from({length:180},(_, i)=>examples[market](i));
   const windowSize = Number(document.querySelector('#window').value);
   const strategy = [1], baseline = [1];
   let invested = false, orders = 0;
@@ -42,6 +57,40 @@ function update(){
   document.querySelector('#strategy').textContent=percent(strategy.at(-1)-1);
   document.querySelector('#baseline').textContent=percent(baseline.at(-1)-1);
   document.querySelector('#orders').textContent=orders;
+  let peak=1, drawdown=0;
+  for(const value of strategy){peak=Math.max(peak,value);drawdown=Math.min(drawdown,value/peak-1);}
+  field('drawdown').textContent=percent(drawdown);
+  const last=prices.at(-1);
+  const average=prices.slice(-windowSize).reduce((sum,price)=>sum+price,0)/windowSize;
+  field('evidence').textContent='180 个样本交易日 · 末日收盘 '+last.toFixed(2)+' · 当前均线 '+average.toFixed(2);
+  report={market,windowSize,last,average,signal:last>average?'持有':'空仓',drawdown,
+    strategyReturn:strategy.at(-1)-1,baselineReturn:baseline.at(-1)-1,orders};
+
 }
-document.querySelector('#window').addEventListener('change',update);update();
+for(const id of ['window','market'])field(id).addEventListener('change',update);
+field('capital').addEventListener('change',invalidateDraft);
+field('draft').addEventListener('click',()=>{
+  const capital=Number(field('capital').value);
+  const units=report.signal==='持有'?Math.floor(capital/(report.last*1.001)):0;
+  draft={...report,capital,units};
+  field('plan').textContent='草稿 · 下一模拟交易日 · 目标 '+draft.signal+' · 示例数量 '+draft.units+' 单位';
+  field('confirm').disabled=false;
+});
+field('confirm').addEventListener('click',()=>{
+  if(!draft)return;
+  journal.push({...draft,sequence:journal.length+1});
+  const row=document.createElement('li');
+  row.textContent='行动单 '+journal.length+' · '+draft.market+' · '+draft.signal+' · '+draft.units+' 单位';
+  field('journal').append(row);
+  invalidateDraft();
+  field('plan').textContent='已记录模拟行动单';
+  field('export').disabled=false;
+});
+field('export').addEventListener('click',()=>{
+  const data=new Blob([JSON.stringify({data:'synthetic',journal},null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(data), link=document.createElement('a');
+  link.href=url;link.download='quantlab-simulation.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+update();
 </script></body></html>
